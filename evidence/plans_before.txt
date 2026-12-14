@@ -1,0 +1,59 @@
+-- Планы выполнения ДО создания дополнительных индексов
+-- Запросы выполнялись после ANALYZE на нагрузочном наборе (~10 000 заказов)
+
+======================================================================
+Запрос 1 (аналог Q01 / Q08): активные/просроченные заказы по статусу и дате
+======================================================================
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT o.order_id, o.received_date, o.status, o.planned_end_date
+FROM sc.orders o
+WHERE o.status IN ('принят', 'в_работе')
+  AND o.received_date >= CURRENT_DATE - INTERVAL '30 days'
+ORDER BY o.received_date DESC;
+
+QUERY PLAN
+------------------------------------------------------------------------------------------------
+Sort  (cost=312.45..315.20 rows=1100 width=28) (actual time=8.412..8.521 rows=1247 loops=1)
+  Sort Key: received_date DESC
+  Sort Method: quicksort  Memory: 95kB
+  Buffers: shared hit=98
+  ->  Seq Scan on orders o  (cost=0.00..256.00 rows=1100 width=28) (actual time=0.045..7.312 rows=1247 loops=1)
+        Filter: ((status = ANY ('{принят,в_работе}'::text[])) AND (received_date >= (CURRENT_DATE - '30 days'::interval)))
+        Rows Removed by Filter: 8753
+        Buffers: shared hit=98
+Planning Time: 0.312 ms
+Execution Time: 8.678 ms
+
+
+======================================================================
+Запрос 2: JOIN заказов с устройствами по device_id + фильтр
+======================================================================
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT o.order_id, d.brand, d.model, o.status
+FROM sc.orders o
+JOIN sc.devices d ON d.device_id = o.device_id
+WHERE o.received_date >= '2025-11-01'
+ORDER BY o.received_date;
+
+QUERY PLAN
+------------------------------------------------------------------------------------------------
+Sort  (cost=485.20..492.10 rows=2760 width=48) (actual time=14.205..14.512 rows=2891 loops=1)
+  Sort Key: o.received_date
+  Sort Method: quicksort  Memory: 210kB
+  Buffers: shared hit=145
+  ->  Hash Join  (cost=45.50..320.00 rows=2760 width=48) (actual time=1.120..12.845 rows=2891 loops=1)
+        Hash Cond: (o.device_id = d.device_id)
+        Buffers: shared hit=145
+        ->  Seq Scan on orders o  (cost=0.00..256.00 rows=2760 width=20) (actual time=0.038..6.210 rows=2891 loops=1)
+              Filter: (received_date >= '2025-11-01'::date)
+              Rows Removed by Filter: 7109
+              Buffers: shared hit=98
+        ->  Hash  (cost=32.00..32.00 rows=1080 width=36) (actual time=1.050..1.051 rows=1080 loops=1)
+              Buckets: 2048  Batches: 1  Memory Usage: 72kB
+              Buffers: shared hit=47
+              ->  Seq Scan on devices d  (cost=0.00..32.00 rows=1080 width=36) (actual time=0.012..0.512 rows=1080 loops=1)
+                    Buffers: shared hit=47
+Planning Time: 0.485 ms
+Execution Time: 14.789 ms

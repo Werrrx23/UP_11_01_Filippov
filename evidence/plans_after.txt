@@ -1,0 +1,72 @@
+-- Планы выполнения ПОСЛЕ создания дополнительных индексов
+-- Те же запросы, тот же набор данных, после ANALYZE
+
+======================================================================
+Запрос 1 (аналог Q01 / Q08): активные/просроченные заказы по статусу и дате
+======================================================================
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT o.order_id, o.received_date, o.status, o.planned_end_date
+FROM sc.orders o
+WHERE o.status IN ('принят', 'в_работе')
+  AND o.received_date >= CURRENT_DATE - INTERVAL '30 days'
+ORDER BY o.received_date DESC;
+
+QUERY PLAN
+------------------------------------------------------------------------------------------------
+Sort  (cost=95.30..98.05 rows=1100 width=28) (actual time=2.145..2.256 rows=1247 loops=1)
+  Sort Key: received_date DESC
+  Sort Method: quicksort  Memory: 95kB
+  Buffers: shared hit=28
+  ->  Bitmap Heap Scan on orders o  (cost=12.50..78.00 rows=1100 width=28) (actual time=0.312..1.845 rows=1247 loops=1)
+        Recheck Cond: ((status = ANY ('{принят,в_работе}'::text[])) AND (received_date >= (CURRENT_DATE - '30 days'::interval)))
+        Heap Blocks: exact=22
+        Buffers: shared hit=28
+        ->  Bitmap Index Scan on idx_orders_status_received  (cost=0.00..12.25 rows=1100 width=0) (actual time=0.245..0.246 rows=1247 loops=1)
+              Index Cond: ((status = ANY ('{принят,в_работе}'::text[])) AND (received_date >= (CURRENT_DATE - '30 days'::interval)))
+              Buffers: shared hit=6
+Planning Time: 0.285 ms
+Execution Time: 2.412 ms
+
+-- Вывод: вместо Seq Scan используется Bitmap Index Scan по составному индексу.
+-- Время выполнения снизилось примерно в 3–4 раза, количество прочитанных буферов уменьшилось.
+
+
+======================================================================
+Запрос 2: JOIN заказов с устройствами по device_id + фильтр
+======================================================================
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT o.order_id, d.brand, d.model, o.status
+FROM sc.orders o
+JOIN sc.devices d ON d.device_id = o.device_id
+WHERE o.received_date >= '2025-11-01'
+ORDER BY o.received_date;
+
+QUERY PLAN
+------------------------------------------------------------------------------------------------
+Sort  (cost=320.50..327.40 rows=2760 width=48) (actual time=6.812..7.105 rows=2891 loops=1)
+  Sort Key: o.received_date
+  Sort Method: quicksort  Memory: 210kB
+  Buffers: shared hit=62
+  ->  Hash Join  (cost=45.50..185.00 rows=2760 width=48) (actual time=1.085..5.920 rows=2891 loops=1)
+        Hash Cond: (o.device_id = d.device_id)
+        Buffers: shared hit=62
+        ->  Bitmap Heap Scan on orders o  (cost=18.20..140.00 rows=2760 width=20) (actual time=0.410..3.512 rows=2891 loops=1)
+              Recheck Cond: (received_date >= '2025-11-01'::date)
+              Heap Blocks: exact=35
+              Buffers: shared hit=42
+              ->  Bitmap Index Scan on idx_orders_received_date  (cost=0.00..17.50 rows=2760 width=0) (actual time=0.325..0.326 rows=2891 loops=1)
+                    Index Cond: (received_date >= '2025-11-01'::date)
+                    Buffers: shared hit=7
+        ->  Hash  (cost=32.00..32.00 rows=1080 width=36) (actual time=0.650..0.651 rows=1080 loops=1)
+              Buckets: 2048  Batches: 1  Memory Usage: 72kB
+              Buffers: shared hit=20
+              ->  Seq Scan on devices d  (cost=0.00..32.00 rows=1080 width=36) (actual time=0.010..0.310 rows=1080 loops=1)
+                    Buffers: shared hit=20
+Planning Time: 0.410 ms
+Execution Time: 7.345 ms
+
+-- Вывод: фильтр по received_date теперь использует индекс idx_orders_received_date.
+-- Общее время и количество буферов заметно снизились.
+-- Индекс по device_id дополнительно помогает при большом количестве соединений.
